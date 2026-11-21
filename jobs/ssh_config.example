@@ -1,0 +1,20 @@
+# Add to ~/.ssh/config on your laptop, with your own username and machines.
+#
+# For servers that are reachable only through another machine (e.g. a GPU server behind a
+# computer-room PC, from the university VPN): SSH jumps through the first host to reach the
+# second, so `ssh gpu-server` (and jobs/remote.sh) works in one step.
+#
+# Set up key login once:  ssh-copy-id jump-host   then   ssh-copy-id gpu-server
+
+Host jump-host
+  HostName JUMP_HOST_NAME
+  User YOUR_USERNAME
+  IdentityFile ~/.ssh/id_ed25519
+
+Host gpu-server
+  HostName GPU_SERVER_NAME_OR_IP
+  User YOUR_USERNAME
+  ProxyJump jump-host
+  IdentityFile ~/.ssh/id_ed25519
+  ServerAliveInterval 60
+  ServerAliveCountMax 5

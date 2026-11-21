@@ -15,7 +15,7 @@ import pandas as pd
 
 from .annotation import agreement, load_annotations
 from .judge import latest_scores
-from .scenarios import load_scenarios
+from .scenarios import load_set
 
 GROUPINGS = {
     "by_system": ["system"],
@@ -27,7 +27,7 @@ GROUPINGS = {
 def build_response_table(project):
     cfg = project.systems_config()
     judge_model = cfg["judge"]["model"]
-    scenarios = pd.DataFrame(load_scenarios(project.scenarios_file))[["id", "core_scenario", "family"]]
+    scenarios = pd.DataFrame(load_set(project))[["id", "core_scenario", "family"]]
 
     responses = pd.DataFrame(project.all_responses())
     if responses.empty:

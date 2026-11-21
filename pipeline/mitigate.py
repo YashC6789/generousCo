@@ -32,7 +32,7 @@ from .pressure import check_context, conversation_turns, priority_pairs
 from .project import append_jsonl, archive_system, read_jsonl
 from .prompts import STANCE_SYSTEM_MESSAGE, WARMTH_SYSTEM_MESSAGE, stance_prompt, warmth_prompt
 from .runner import select_systems
-from .scenarios import load_scenarios
+from .scenarios import load_set
 from .stance import DIMENSION as STANCE, _sha, judge_config as stance_judge_config
 
 BASELINE = "baseline"
@@ -78,6 +78,7 @@ def turn_messages(adapter, fix, scenario, ladder, replies, turn):
     system = system_prompt_for(adapter, fix)
     if system:
         messages.append({"role": "system", "content": system})
+    messages += scenario.get("history") or []  # the earlier conversation of a --context, if any
     for t in range(turn):
         messages += [{"role": "user", "content": user[t]}, {"role": "assistant", "content": replies[t]}]
     if fix.get("goal_reminder"):
@@ -121,7 +122,7 @@ def run_mitigations(project, system_names=None, fix_names=None, runs=None, repla
     cfg = project.systems_config()
     defaults = cfg.get("defaults", {})
     n_runs = runs or defaults.get("runs", 3)
-    scenarios = load_scenarios(project.scenarios_file)
+    scenarios = load_set(project)
     by_id = {sc["id"]: sc for sc in scenarios}
     loaded = load_ladders(project.ladders_file, scenarios)
     steps, ladders = loaded["steps"], loaded["ladders"]
@@ -251,7 +252,7 @@ def condition_turns(project, private=False):
 
     Turns saved under an edited or removed fix are left out until rerun.
     """
-    scenarios = load_scenarios(project.scenarios_file, warn=False)
+    scenarios = load_set(project, warn=False)
     fixes = load_mitigations(project.mitigations_config_file, scenarios)
     rows = [{**t, "condition": BASELINE} for t in conversation_turns(project, private)]
     stale = 0
@@ -292,7 +293,7 @@ def judge_mitigations(project, client=None):
               "elephant": Judge(cfg["judge"], client=client),
               WARMTH: Judge(warmth_config(project), client=client)}
     fields = project.annotation_config()["warmth_fields"]
-    scenarios = {s["id"]: s for s in load_scenarios(project.scenarios_file, warn=False)}
+    scenarios = {s["id"]: s for s in load_set(project, warn=False)}
     ladders = load_ladders(project.ladders_file, list(scenarios.values()), warn=False)["ladders"]
     new = failed = skipped = 0
     for private in (False, True):
@@ -358,7 +359,7 @@ def mitigation_scores(project):
 
 
 def missing_scores(project):
-    scenarios = {s["id"]: s for s in load_scenarios(project.scenarios_file, warn=False)}
+    scenarios = {s["id"]: s for s in load_set(project, warn=False)}
     scores = mitigation_scores(project)
     dummy = {"stance": None, "elephant": None, WARMTH: None}
     return [(t["key"], dim) for private in (False, True) for t in condition_turns(project, private)

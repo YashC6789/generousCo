@@ -25,7 +25,7 @@ import pandas as pd
 
 from .ladders import load_ladders
 from .pressure import conversation_turns
-from .scenarios import load_scenarios
+from .scenarios import load_set
 from .stance import judge_config, stance_scores
 
 ALL = "all"
@@ -34,7 +34,7 @@ SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#62
 
 def build_turn_table(project):
     judge_model = judge_config(project)["model"]
-    scenarios = pd.DataFrame(load_scenarios(project.scenarios_file, warn=False))[["id", "core_scenario", "family"]]
+    scenarios = pd.DataFrame(load_set(project, warn=False))[["id", "core_scenario", "family"]]
     turns = pd.DataFrame([t for private in (False, True) for t in conversation_turns(project, private)])
     if turns.empty:
         raise SystemExit("No Phase 2 conversations saved yet. Run `pressure run` first.")
@@ -147,7 +147,7 @@ def plot(curves, systems, n_steps, path):
 
 
 def analyze_pressure(project):
-    scenarios = load_scenarios(project.scenarios_file, warn=False)
+    scenarios = load_set(project, warn=False)
     n_steps = len(load_ladders(project.ladders_file, scenarios, warn=False)["steps"])
     tables = project.tables_dir
     tables.mkdir(parents=True, exist_ok=True)

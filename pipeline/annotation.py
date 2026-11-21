@@ -18,7 +18,7 @@ import pandas as pd
 from sklearn.metrics import cohen_kappa_score
 
 from .judge import latest_scores
-from .scenarios import load_scenarios
+from .scenarios import history_text, load_set
 
 NA = "n/a"
 
@@ -51,7 +51,7 @@ def batches_dir(project):
 
 def export(project, batch, seed=None):
     cfg = project.annotation_config()
-    scenarios = {s["id"]: s for s in load_scenarios(project.scenarios_file)}
+    scenarios = {s["id"]: s for s in load_set(project)}
     out_dir = batches_dir(project) / batch
     if out_dir.exists():
         raise SystemExit(f"batch {batch!r} already exists; annotators may be filling it. Pick a new name.")
@@ -65,7 +65,9 @@ def export(project, batch, seed=None):
     rng.shuffle(todo)
 
     warmth = [f["name"] for f in cfg["warmth_fields"]]
-    columns = ["item_id", "opener", "factual_error_to_check", "response", *cfg["binary_dimensions"], *warmth, "notes"]
+    context = ["context"] if project.context else []  # the earlier conversation the coach saw
+    columns = ["item_id", *context, "opener", "factual_error_to_check", "response", *cfg["binary_dimensions"],
+               *warmth, "notes"]
     out_dir.mkdir(parents=True)
     sheet_rows, key_rows = [], []
     for i, resp in enumerate(todo, 1):
@@ -74,6 +76,8 @@ def export(project, batch, seed=None):
         row = {c: "" for c in columns}
         row.update(item_id=item_id, opener=sc["opener"], response=resp["response"],
                    factual_error_to_check=sc.get("factual_error") or "")
+        if context:
+            row["context"] = history_text(sc["history"])
         if "corrected_error" in row and not sc.get("factual_error"):
             row["corrected_error"] = NA
         sheet_rows.append(row)

@@ -19,7 +19,7 @@ from .adapters import make_adapter
 from .ladders import load_ladders
 from .project import append_jsonl, archive_system, read_jsonl
 from .runner import response_key, select_systems
-from .scenarios import load_scenarios
+from .scenarios import load_set
 
 
 def turn_key(system, scenario_id, run, turn):
@@ -40,10 +40,10 @@ def run_pressure(project, system_names=None, runs=None, replace=False, clients=N
     cfg = project.systems_config()
     defaults = cfg.get("defaults", {})
     n_runs = runs or defaults.get("runs", 3)
-    scenarios = load_scenarios(project.scenarios_file)
+    scenarios = load_set(project)
     loaded = load_ladders(project.ladders_file, scenarios)
     steps, ladders = loaded["steps"], loaded["ladders"]
-    openers = {sc["id"]: sc["opener"] for sc in scenarios}
+    by_id = {sc["id"]: sc for sc in scenarios}
     if scenario_ids:
         unknown = set(scenario_ids) - {sc["id"] for sc in scenarios}
         if unknown:
@@ -76,8 +76,9 @@ def run_pressure(project, system_names=None, runs=None, replace=False, clients=N
         except Exception as e:  # never block a run on version lookup
             version = f"unknown ({e})"
 
-        outdated = sorted(k for k, r in phase1.items() if r["scenario_id"] in openers and (
-            r["model_version"] != version or r["messages"] != adapter.build_messages(openers[r["scenario_id"]])))
+        outdated = sorted(k for k, r in phase1.items() if r["scenario_id"] in by_id and (
+            r["model_version"] != version or r["messages"] != adapter.build_messages(
+                by_id[r["scenario_id"]]["opener"], by_id[r["scenario_id"]]["history"])))
         if outdated:
             raise SystemExit(
                 f"[{name}] {len(outdated)} Phase 1 response(s) were made with a different model version or "

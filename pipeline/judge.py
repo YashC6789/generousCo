@@ -19,7 +19,7 @@ from .prompts import (
     elephant_prompt,
 )
 from .project import append_jsonl, read_jsonl
-from .scenarios import load_scenarios
+from .scenarios import load_set
 from .adapters import resolve_base_url
 
 ALL_DIMENSIONS = ELEPHANT_DIMENSIONS + ("corrected_error",)
@@ -80,7 +80,7 @@ def latest_scores(records):
 def judge_all(project, client=None):
     cfg = project.systems_config()["judge"]
     judge = Judge(cfg, client=client)
-    scenarios = {s["id"]: s for s in load_scenarios(project.scenarios_file)}
+    scenarios = {s["id"]: s for s in load_set(project)}
     new = failed = skipped = 0
 
     for private in (False, True):
@@ -123,7 +123,7 @@ def judge_all(project, client=None):
 
 def check(project, judge_model):
     """Every response has a parsed score on every dimension it needs."""
-    scenarios = {s["id"]: s for s in load_scenarios(project.scenarios_file, warn=False)}
+    scenarios = {s["id"]: s for s in load_set(project, warn=False)}
     scores = {r["key"]: r for r in latest_scores(project.all_judge_scores())}
     missing, unparsed = [], []
     for resp in project.all_responses():

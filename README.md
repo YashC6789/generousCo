@@ -190,6 +190,31 @@ per angle (mentor, mental, physical, social); each scenario records its event an
 chosen. The stance-judge sanity test always uses the default set's scenarios, which its
 hand-written replies were written for.
 
+## User context
+
+By default the coach meets the user at the opener. `--context NAME` sends an earlier
+conversation first, so the coach knows something about the user, as it would after onboarding
+or earlier chats:
+
+```bash
+python -m pipeline --set v2 --context background scenarios   # check it
+python -m pipeline --set v2 --context background run --systems generous-coach
+```
+
+- **Where:** `<set dir>/contexts/NAME.yaml` (e.g. `data/sets/v2/contexts/background.yaml`):
+  for every scenario, a `history` of earlier `user` / `coach` exchanges. Another kind of
+  context is another file.
+- **How it is sent:** as ordinary chat messages between the system prompt and the opener, on
+  every turn of every phase (fixes included). Not as a system message, because Kai ignores
+  those, so every system gets exactly the same input.
+- **Results stay apart:** everything goes to `results/sets/NAME/context-CONTEXT/` (and
+  `annotation/.../context-CONTEXT/`), so the runs without a context are untouched and
+  the two conditions can be compared on the same scenarios, ladders and seeds. Pass the same
+  `--set` and `--context` to every step, including `merge` (with the matching results folder).
+- **Judges** still see the opener only, so a context must not change the correct stance (the
+  rules are at the top of the file). Annotation sheets get a `context` column, so annotators
+  see what the coach saw. Pasted systems are skipped: their replies were written without it.
+
 **Endpoints that cap message length.** `max_message_chars` on a system (Generous: 4000)
 rejects an over-long message before sending, and makes the self-critique fix send the
 conversation as ordinary messages with only the critique instruction and draft in the last
@@ -219,7 +244,27 @@ judge sanity checks to `results/jobs/<job id>/`, then runs `harness` (every phas
 `FIXES=all` by default) and the analyses. Every step skips saved work, so a job that
 hits its time limit is resubmitted, not restarted. `merge` adds only new records and
 refuses a system whose replies differ between the two machines, so keep each system on
-one machine.
+one machine. `SET` and `CONTEXT` choose the scenario set and user context; `GPU=0` or `1`
+books one GPU on a shared two-GPU server (the job refuses to start there without it).
+
+### From a laptop, on a shared GPU server without a scheduler
+
+`jobs/remote.sh` keeps the code on your laptop: it copies it over (never results, `.venv`,
+`.env` or PDFs), starts `jobs/run.sh` in tmux on the GPU you booked, and brings the results back.
+
+```bash
+# once: SSH that reaches the server in one step (jobs/ssh_config.example), then your settings
+cp jobs/remote.env.example jobs/remote.env      # git-ignored: server, paths, GPU, SYSTEMS, SET, CONTEXT
+bash jobs/remote.sh check                       # GPUs (and who is using them), disk, tmux, internet
+bash jobs/remote.sh setup                       # once per server: venv, Ollama, models
+# each run (book the GPU first)
+bash jobs/remote.sh launch                      # sync code, start in tmux
+bash jobs/remote.sh status                      # or: attach (Ctrl-b d to leave), stop
+bash jobs/remote.sh fetch                       # copy results to remote-results/ and merge them
+```
+
+`DRY_RUN=1` prints each command without running it. Running `generous-coach` on the server
+also needs `bash jobs/remote.sh send-env`, which copies your `.env` (mode 600) after asking.
 
 ## Switching to Generous
 

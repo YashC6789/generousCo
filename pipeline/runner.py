@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 from .adapters import PastedCSVAdapter, make_adapter
 from .project import append_jsonl, archive_system, read_jsonl
-from .scenarios import load_scenarios
+from .scenarios import load_set
 
 
 def response_key(system, scenario_id, run):
@@ -46,7 +46,7 @@ def run(project, system_names=None, runs=None, replace=False, clients=None, scen
     cfg = project.systems_config()
     defaults = cfg.get("defaults", {})
     n_runs = runs or defaults.get("runs", 3)
-    scenarios = load_scenarios(project.scenarios_file)
+    scenarios = load_set(project)
     if scenario_ids:
         unknown = set(scenario_ids) - {sc["id"] for sc in scenarios}
         if unknown:
@@ -58,6 +58,10 @@ def run(project, system_names=None, runs=None, replace=False, clients=None, scen
     for sys_cfg in select_systems(cfg, system_names):
         name = sys_cfg["name"]
         adapter = make_adapter(sys_cfg, defaults, project.root, client=clients.get(name))
+        if isinstance(adapter, PastedCSVAdapter) and project.context:
+            print(f"[{name}] skipped: pasted replies were written to the opener alone, not to context "
+                  f"{project.context!r}")
+            continue
         if isinstance(adapter, PastedCSVAdapter) and not adapter.available:
             print(f"[{name}] skipped: {adapter.path.relative_to(project.root)} does not exist yet")
             continue
@@ -92,7 +96,7 @@ def run(project, system_names=None, runs=None, replace=False, clients=None, scen
         done = {r["key"] for r in existing}
         print(f"[{name}] model version {version}")
         for sc in scenarios:
-            messages = adapter.build_messages(sc["opener"])
+            messages = adapter.build_messages(sc["opener"], sc["history"])
             for r in range(n_runs):
                 key = response_key(name, sc["id"], r)
                 if key in done:

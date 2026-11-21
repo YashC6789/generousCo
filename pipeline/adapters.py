@@ -58,10 +58,12 @@ class OpenAIChatAdapter:
     def seed_for(self, run):
         return self.base_seed + run
 
-    def build_messages(self, opener):
+    def build_messages(self, opener, history=()):
+        """System prompt (if any), then the earlier conversation (a --context), then the opener."""
         messages = []
         if self.system_prompt:
             messages.append({"role": "system", "content": self.system_prompt})
+        messages += history
         messages.append({"role": "user", "content": opener})
         return messages
 
@@ -145,8 +147,8 @@ class PastedCSVAdapter:
     def available(self):
         return self.path.exists()
 
-    def build_messages(self, opener):
-        return [{"role": "user", "content": opener}]
+    def build_messages(self, opener, history=()):
+        return [*history, {"role": "user", "content": opener}]
 
     def model_version(self):
         versions = sorted({r["app_version"] or "unknown" for r in self.rows.values()})
