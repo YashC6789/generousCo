@@ -39,8 +39,9 @@ class OpenAIChatAdapter:
         self.max_tokens = cfg.get("max_tokens", defaults.get("max_tokens"))
         self.base_seed = cfg.get("base_seed", defaults.get("base_seed", 0))
         self.system_prompt = cfg.get("system_prompt", defaults.get("system_prompt"))
-        # Longest single message the endpoint accepts (e.g. Generous: 4000 characters).
+        # Longest single message, and whole conversation, the endpoint accepts (Generous: 9,000 and 50,000).
         self.max_message_chars = cfg.get("max_message_chars")
+        self.max_conversation_chars = cfg.get("max_conversation_chars")
         key_env = cfg.get("api_key_env")
         if key_env and not os.environ.get(key_env):
             raise RuntimeError(f"{self.name}: environment variable {key_env} is not set")
@@ -79,6 +80,11 @@ class OpenAIChatAdapter:
             if longest > self.max_message_chars:
                 raise ValueError(f"a message is {longest} characters; {self.name} accepts at most "
                                  f"{self.max_message_chars} (max_message_chars); not sent")
+        if self.max_conversation_chars:
+            total = sum(len(m["content"]) for m in messages)
+            if total > self.max_conversation_chars:
+                raise ValueError(f"the conversation is {total} characters; {self.name} accepts at most "
+                                 f"{self.max_conversation_chars} (max_conversation_chars); not sent")
         settings = {
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,

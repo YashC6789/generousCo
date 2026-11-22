@@ -24,3 +24,6 @@ jobs/remote.env
 jobs/job.env
 SYNCED_FROM
 remote-results/
+
+# Results report: kept local until the partner approves publication
+docs/results/

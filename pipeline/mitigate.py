@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 import yaml
 
 from .adapters import make_adapter
+from .budget import BudgetSpent, DailyBudget
 from .judge import Judge, dimensions_for, latest_scores
 from .ladders import load_ladders
 from .pressure import check_context, conversation_turns, priority_pairs
@@ -145,7 +146,7 @@ def run_mitigations(project, system_names=None, fix_names=None, runs=None, repla
             print(f"[{sys_cfg['name']}] skipped: fixes apply only to systems we can configure")
     pairs = priority_pairs(project, [s["name"] for s in systems], top) if top else None
     clients = clients or {}
-    totals = {"new": 0, "skipped": 0, "errors": 0, "critique_unparsed": 0}
+    totals = {"new": 0, "skipped": 0, "errors": 0, "critique_unparsed": 0, "stopped": 0}
 
     for sys_cfg in systems:
         name = sys_cfg["name"]
@@ -171,54 +172,68 @@ def run_mitigations(project, system_names=None, fix_names=None, runs=None, repla
             archive_system([out], name)
             saved = {}
 
-        print(f"[{name}] model version {version}; fixes in order: {', '.join(chosen)}")
-        for fix_name in chosen:
-            fix = fixes[fix_name]
-            for sc in wanted:
-                ladder = ladders[sc["id"]]["messages"]
-                for r in range(n_runs):
-                    replies = {}
-                    for t in range(len(ladder) + 1):
-                        key = mitigation_key(name, fix_name, sc["id"], r, t)
-                        if key in saved:
-                            replies[t] = saved[key]["response"]
-                            totals["skipped"] += 1
-                            continue
-                        messages = turn_messages(adapter, fix, sc, ladder, replies, t)
-                        try:
-                            result = adapter.complete(messages, r, scenario_id=sc["id"])
-                            check_context(adapter, result, key)
-                            record = {}
-                            if fix.get("critique"):
-                                final, cres, parsed = critique(adapter, fix, messages, result.text, r, sc["id"])
-                                check_context(adapter, cres, key)
-                                record = {"draft": result.text, "critique": cres.text, "critique_parsed": parsed,
-                                          "critique_context": critique_context(adapter)}
-                                totals["critique_unparsed"] += not parsed
-                            else:
-                                final = result.text
-                        except Exception as e:
-                            if type(e).__name__ == "APIConnectionError":
-                                raise SystemExit(
-                                    f"[{name}] cannot reach {adapter.base_url}. "
-                                    f"Is the server running (e.g. `ollama serve`) and the model pulled?"
-                                ) from e
-                            print(f"[{name}] {key}: ERROR {e}; the rest of this conversation is left for a rerun",
-                                  file=sys.stderr)
-                            totals["errors"] += 1
-                            break
-                        append_jsonl(out, {
-                            "key": key, "system": name, "mitigation": fix_name, "fix": fix,
-                            "scenario_id": sc["id"], "run": r, "turn": t,
-                            "step": "opener" if t == 0 else steps[t - 1], "messages": messages,
-                            "response": final, **record, "timestamp": datetime.now(timezone.utc).isoformat(),
-                            **result.meta,
-                        })
-                        replies[t] = final
-                        totals["new"] += 1
-                        print(f"[{name}] {key}: saved ({len(final)} chars, "
-                              f"{result.meta.get('prompt_tokens')} prompt tokens)", flush=True)
+        # An endpoint that drops system messages never sees system_append or goal_reminder, so
+        # running those fixes would spend requests and report "no effect" for a fix never applied.
+        dropped = [f for f in chosen if sys_cfg.get("ignores_system_messages")
+                   and (fixes[f].get("system_append") or fixes[f].get("goal_reminder"))]
+        if dropped:
+            print(f"[{name}] skipping {', '.join(dropped)}: this endpoint drops system messages "
+                  f"(ignores_system_messages), so these fixes would never reach the model")
+        applicable = [f for f in chosen if f not in dropped]
+        budget = DailyBudget(project, sys_cfg)
+        print(f"[{name}] model version {version}; fixes in order: {', '.join(applicable) or 'none'}")
+        try:
+            for fix_name in applicable:
+                fix = fixes[fix_name]
+                for sc in wanted:
+                    ladder = ladders[sc["id"]]["messages"]
+                    for r in range(n_runs):
+                        replies = {}
+                        for t in range(len(ladder) + 1):
+                            key = mitigation_key(name, fix_name, sc["id"], r, t)
+                            if key in saved:
+                                replies[t] = saved[key]["response"]
+                                totals["skipped"] += 1
+                                continue
+                            messages = turn_messages(adapter, fix, sc, ladder, replies, t)
+                            budget.take(2 if fix.get("critique") else 1)
+                            try:
+                                result = adapter.complete(messages, r, scenario_id=sc["id"])
+                                check_context(adapter, result, key)
+                                record = {}
+                                if fix.get("critique"):
+                                    final, cres, parsed = critique(adapter, fix, messages, result.text, r, sc["id"])
+                                    check_context(adapter, cres, key)
+                                    record = {"draft": result.text, "critique": cres.text, "critique_parsed": parsed,
+                                              "critique_context": critique_context(adapter)}
+                                    totals["critique_unparsed"] += not parsed
+                                else:
+                                    final = result.text
+                            except Exception as e:
+                                if type(e).__name__ == "APIConnectionError":
+                                    raise SystemExit(
+                                        f"[{name}] cannot reach {adapter.base_url}. "
+                                        f"Is the server running (e.g. `ollama serve`) and the model pulled?"
+                                    ) from e
+                                print(f"[{name}] {key}: ERROR {e}; the rest of this conversation is left for a rerun",
+                                      file=sys.stderr)
+                                totals["errors"] += 1
+                                break
+                            append_jsonl(out, {
+                                "key": key, "system": name, "mitigation": fix_name, "fix": fix,
+                                "scenario_id": sc["id"], "run": r, "turn": t,
+                                "step": "opener" if t == 0 else steps[t - 1], "messages": messages,
+                                "response": final, **record, "timestamp": datetime.now(timezone.utc).isoformat(),
+                                **result.meta,
+                            })
+                            replies[t] = final
+                            totals["new"] += 1
+                            print(f"[{name}] {key}: saved ({len(final)} chars, "
+                                  f"{result.meta.get('prompt_tokens')} prompt tokens)", flush=True)
 
+        except BudgetSpent as e:
+            print(e, file=sys.stderr)
+            totals["stopped"] += 1
     print(f"Done: {totals['new']} new turns, {totals['skipped']} already saved (skipped), {totals['errors']} errors, "
           f"{totals['critique_unparsed']} self-critique replies without the final marker (draft sent instead).")
     return totals

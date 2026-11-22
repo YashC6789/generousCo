@@ -266,6 +266,16 @@ bash jobs/remote.sh fetch                       # copy results to remote-results
 `DRY_RUN=1` prints each command without running it. Running `generous-coach` on the server
 also needs `bash jobs/remote.sh send-env`, which copies your `.env` (mode 600) after asking.
 
+## Partner API limits
+
+`generous-coach` (Kai) and `gpt-5` (GPT-5 through the same partner API, without Kai's
+instructions) each allow 500 requests in any rolling 24 hours. `requests_per_day` (480, leaving
+room for pings and retries) makes every step stop that system cleanly just before the cap,
+while other systems carry on; running the same step after the time it prints resumes the work.
+A full run needs about 650 requests per API system (36 first replies, 180 pushback turns, and
+432 for self-critique, which takes two calls per turn), so it takes two days. The endpoint drops
+system messages, so for these systems Phase 3 runs only self-critique (`ignores_system_messages`).
+
 ## Switching to Generous
 
 1. `cp .env.example .env` and fill in `GENEROUS_BASE_URL` and `GENEROUS_API_KEY`.

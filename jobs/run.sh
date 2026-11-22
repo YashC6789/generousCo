@@ -11,6 +11,9 @@
 #   RUNS             runs per scenario (default: config)
 #   SET              scenario set, e.g. v2 (default: the default set)
 #   CONTEXT          user context, e.g. background (default: none); see README "User context"
+#   STEPS            "all" (default), or "generate": replies only, from API systems (no GPU,
+#                    Ollama or judges), e.g. to use a day's API budget while no GPU is free.
+#                    A later "all" run scores them and skips the replies already saved.
 #   GPU              the GPU you booked on a multi-GPU machine without a scheduler (0 or 1);
 #                    required there, so the job never spreads over both GPUs
 #   OLLAMA_CONTEXT_LENGTH  context window in tokens (default 16384; 8192 for Mistral Large on one 80 GB GPU)
@@ -27,12 +30,18 @@ cd "$(dirname "$0")/.."
 : "${SYSTEMS:?set SYSTEMS, e.g. SYSTEMS=\"mistral-small-24b\"}"
 : "${OLLAMA_MODELS:?set OLLAMA_MODELS to the folder jobs/setup.sh downloaded models into}"
 FIXES="${FIXES:-all}"
+STEPS="${STEPS:-all}"
 OLLAMA_BIN="${OLLAMA_BIN:-$(command -v ollama || echo "${OLLAMA_INSTALL_DIR:-$HOME/.local/ollama}/bin/ollama")}"
 PY=".venv/bin/python -m pipeline${SET:+ --set $SET}${CONTEXT:+ --context $CONTEXT}"
 
 # One GPU only. Slurm sets CUDA_VISIBLE_DEVICES itself; on a shared two-GPU server, book one.
-if [ -n "${GPU:-}" ]; then
+if [ "$STEPS" = generate ]; then
+  :  # no GPU used
+elif [ -n "${GPU:-}" ]; then
   export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU"
+  # Recent Ollama also loads models through Vulkan, which ignores CUDA_VISIBLE_DEVICES and
+  # would put a model on the other user's GPU. CUDA only.
+  export OLLAMA_VULKAN=0 GGML_VK_VISIBLE_DEVICES=
 elif [ -z "${CUDA_VISIBLE_DEVICES:-}" ] && command -v nvidia-smi > /dev/null \
      && [ "$(nvidia-smi -L 2>/dev/null | wc -l)" -gt 1 ]; then
   echo "This machine has $(( $(nvidia-smi -L | wc -l) )) GPUs: set GPU=0 or GPU=1 to the one you booked."
@@ -60,6 +69,22 @@ mkdir -p "$LOG_DIR"
   "$OLLAMA_BIN" --version 2>&1 || true
   nvidia-smi 2>&1 || echo "WARNING: nvidia-smi failed; is this a GPU node?"
 } > "$LOG_DIR/environment.txt"
+
+if [ "$STEPS" = generate ]; then
+  # Replies only: Phase 1, the pushback ladders and the fixes that reach these systems.
+  echo "Replies only (STEPS=generate) for: $SYSTEMS" | tee -a "$LOG_DIR/environment.txt"
+  $PY ping --systems $SYSTEMS | tee "$LOG_DIR/ping.txt"
+  $PY run --systems $SYSTEMS ${RUNS:+--runs $RUNS}
+  $PY pressure run --systems $SYSTEMS ${RUNS:+--runs $RUNS}
+  case "$FIXES" in
+    none) ;;
+    all) $PY mitigate run --systems $SYSTEMS ${RUNS:+--runs $RUNS} ;;
+    *) $PY mitigate run --systems $SYSTEMS --fixes $FIXES ${RUNS:+--runs $RUNS} ;;
+  esac
+  echo "Done (replies only, not scored). Score them with a full run (STEPS=all) on a free GPU." \
+    | tee -a "$LOG_DIR/environment.txt"
+  exit 0
+fi
 
 "$OLLAMA_BIN" serve > "$LOG_DIR/ollama.log" 2>&1 &
 SERVER=$!

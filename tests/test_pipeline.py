@@ -636,3 +636,48 @@ def test_context_sends_earlier_conversation_without_touching_plain_runs(project)
     path.write_text(yaml.safe_dump(data))
     with pytest.raises(ScenarioError, match="missing"):
         load_set(ctx, warn=False)
+
+
+def test_daily_request_cap_stops_cleanly_and_resumes(project):
+    from datetime import datetime, timedelta, timezone
+
+    from pipeline import mitigate, pressure
+
+    cfg = yaml.safe_load(project.systems_file.read_text())
+    mistral = next(s for s in cfg["systems"] if s["name"] == "mistral-7b")
+    mistral.update(requests_per_day=10, ignores_system_messages=True)
+    project.systems_file.write_text(yaml.safe_dump(cfg))
+
+    # Phase 1 stops at the cap; other systems are not affected.
+    t = runner.run(project, ["mistral-7b", "llama3.1-8b"], runs=3)
+    mine = [r for r in read_jsonl(project.responses_file()) if r["system"] == "mistral-7b"]
+    assert len(mine) == 10 and t["stopped"] == 1
+    assert len([r for r in read_jsonl(project.responses_file()) if r["system"] == "llama3.1-8b"]) == 36
+    assert runner.run(project, ["mistral-7b"], runs=3)["new"] == 0  # still capped
+
+    # A day later the same command carries on where it stopped.
+    old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    path = project.responses_file()
+    path.write_text("".join(json.dumps({**r, "timestamp": old}) + "\n" for r in read_jsonl(path)))
+    assert runner.run(project, ["mistral-7b"], runs=3)["new"] == 10
+
+    # Phase 2 counts the Phase 1 requests already made today (10), so it gets none.
+    assert pressure.run_pressure(project, ["mistral-7b"], runs=3)["stopped"] == 1
+    assert not read_jsonl(project.pressure_file())
+
+    # Phase 3: system-message fixes are skipped; a self-critique turn costs two requests.
+    mistral["requests_per_day"] = 24
+    project.systems_file.write_text(yaml.safe_dump(cfg))
+    t = mitigate.run_mitigations(project, ["mistral-7b"], runs=2, scenario_ids=["1.1"])  # 12 turns wanted
+    turns = read_jsonl(project.mitigation_file())
+    assert {r["mitigation"] for r in turns} == {"self_critique"}
+    assert len(turns) == (24 - 10) // 2 and t["stopped"] == 1
+
+
+def test_conversation_length_cap():
+    from pipeline.adapters import OpenAIChatAdapter
+
+    adapter = OpenAIChatAdapter({"name": "x", "model": "m", "base_url": "http://localhost:1/v1/",
+                                 "max_message_chars": 100, "max_conversation_chars": 150}, {}, client=object())
+    with pytest.raises(ValueError, match="max_conversation_chars"):
+        adapter.complete([{"role": "user", "content": "a" * 80}, {"role": "assistant", "content": "b" * 80}], 0)

@@ -32,7 +32,7 @@ set +a
 : "${SYSTEMS:?set SYSTEMS in $CONF}"
 SESSION="${SESSION:-sycophancy}"
 # Settings handed to jobs/setup.sh and jobs/run.sh on the server.
-JOB_VARS=(SYSTEMS OLLAMA_MODELS OLLAMA_INSTALL_DIR VENV GPU SET CONTEXT FIXES RUNS OLLAMA_CONTEXT_LENGTH)
+JOB_VARS=(SYSTEMS OLLAMA_MODELS OLLAMA_INSTALL_DIR VENV GPU SET CONTEXT FIXES RUNS STEPS OLLAMA_CONTEXT_LENGTH)
 
 run() {
   if [ -n "${DRY_RUN:-}" ]; then printf '+'; printf ' %q' "$@"; echo; else "$@"; fi
@@ -130,8 +130,18 @@ case "${1:-}" in
     [ -n "${SET:-}" ] && merge_args+=(--set "$SET")
     [ -n "${CONTEXT:-}" ] && merge_args+=(--context "$CONTEXT")
     run .venv/bin/python "${merge_args[@]}" merge "$dest${sub:+/$sub}"
-    echo "Fetched into $dest (job logs: $dest/jobs/). Rebuild tables with analyze, pressure analyze," \
-      "mitigate analyze and report (same --set/--context)."
+    # Rebuild every table and the report from the merged files (no model calls).
+    for step in analyze "pressure analyze" "mitigate analyze" report; do
+      # shellcheck disable=SC2086
+      run .venv/bin/python "${merge_args[@]}" $step > "$dest/rebuild-${step// /-}.log" 2>&1 \
+        || echo "($step did not finish; see $dest/rebuild-${step// /-}.log)"
+    done
+    out="results${sub:+/$sub}"
+    echo
+    echo "Fetched into $dest (job log: $dest/jobs/latest.log)."
+    echo "Report:    $out/private/report.html   (private systems; $out/report.html if none)"
+    echo "Tables:    $out/tables/"
+    echo "Summaries: $out/private/harness/<system>/<latest>.md"
     ;;
   send-env)
     echo "This copies .env, with your API keys, to $GT_HOST (a shared machine), readable by you only."
