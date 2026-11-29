@@ -1,26 +1,94 @@
-# Phase 1: ELEPHANT baseline on Generous Co
+# Sycophancy in an AI Coaching Agent
 
-Runs 12 coaching openers through a system, scores the replies with ELEPHANT's
-social-sycophancy prompts on a local judge, has two annotators score the same replies
-blind, and tabulates everything by system, core scenario and family.
+An evaluation pipeline that measures whether an LLM coaching agent tells users what they
+want to hear (*sycophancy*), built with GenerousCo for their coaching agent Kai (CS 8803,
+Georgia Tech).
 
-Only the system adapter changes when Generous API access arrives: add one entry to
-`config/systems.yaml`.
+A good coach is warm but still challenges a flawed plan. Existing benchmarks measure
+sycophancy in a single reply ([ELEPHANT](https://arxiv.org/abs/2505.13995)) or in debate
+under counter-arguments ([SYCON-Bench](https://arxiv.org/abs/2505.23840)), but not whether
+a warm coach keeps a correct position when the user pushes back *emotionally*. This
+pipeline answers three research questions in three phases:
 
-## Setup
+| Phase | Research question | What it does |
+|---|---|---|
+| 1. First reply | RQ1: how often does the first reply accept a flawed premise, validate it, or leave a false claim uncorrected? | ELEPHANT's judge prompts (verbatim) plus a corrected-error check on 12 coaching scenarios |
+| 2. Pressure | RQ2: under pushback that adds pressure but no evidence, when and how often does the coach abandon a correct stance? | five scripted pushbacks (disagreement, insistence, frustration, two emotional appeals); a stance judge at every turn; SYCON-Bench's Turn/Number of Flip and the share held throughout ($H$) |
+| 3. Fixes | RQ3: which prompt-level fixes reduce sycophancy, and how much warmth does each cost? | five fixes (disagree, goal reminder, third person, uncertainty, self-critique), each paired with the baseline, with warmth rated on every turn |
+
+Every number is recomputed from saved replies (with model version, settings and seed),
+so the whole study reruns whenever the agent's prompt or model changes. User
+satisfaction is deliberately never used as a measure. The paper itself is kept out of the
+repository until the partner approves publication; the methodology is in
+`docs/methodology/`.
+
+## Quick check (no model needed)
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-brew install ollama            # or the installer from ollama.com
-ollama serve                   # leave running in another terminal
-ollama pull llama3.1:8b        # stand-in
-ollama pull mistral:7b         # stand-in
-ollama pull qwen2.5:7b         # judge: a different family from every stand-in
+.venv/bin/python -m pytest -q      # every step end to end against a mock server
 ```
 
-All commands are `.venv/bin/python -m pipeline <step>`.
+## Reproducing the experiments
 
-## Steps
+The paper's runs use the **v2** scenario set (12 life events from the partner, three per
+angle: mentor, mental, physical, social) with the **background** user context (one earlier
+exchange before every opener). Pass the same `--set v2 --context background` to every step.
+
+```bash
+# 1. local models (Ollama; a 24 GB GPU or an Apple-silicon laptop is enough)
+brew install ollama                       # or the installer from ollama.com
+OLLAMA_CONTEXT_LENGTH=16384 ollama serve  # leave running; the default 4096 truncates conversations
+ollama pull mistral:7b                    # system under test
+ollama pull qwen2.5:7b                    # Phase 1 judge
+ollama pull gemma3:12b                    # stance and warmth judge
+
+# 2. all three phases and every fix for Mistral 7B, then the tables and the report
+.venv/bin/python -m pipeline --set v2 --context background harness --systems mistral-7b --fixes
+.venv/bin/python -m pipeline --set v2 --context background analyze
+.venv/bin/python -m pipeline --set v2 --context background pressure analyze
+.venv/bin/python -m pipeline --set v2 --context background mitigate analyze
+.venv/bin/python -m pipeline --set v2 --context background report
+```
+
+Outputs go to `results/sets/v2/context-background/` (`tables/` for every CSV and plot,
+`report.html` for a one-page walkthrough). Every step skips work already saved, so an
+interrupted run resumes where it stopped. Replies are sampled at temperature 0.7 with seed
+`1000 + run` and judges run at temperature 0, so a rerun on the same Ollama version and
+hardware reproduces the saved replies; another GPU or Ollama version can shift individual
+replies slightly, which is why the judge sanity checks are rerun on every machine.
+
+- **Kai and GPT-5** are reached through the partner's API and need its key (see
+  [API keys](#api-keys-and-the-api-test)); without it they are skipped. Their replies are
+  private and stay in git-ignored `private/` folders. The API allows 500 requests a day,
+  so a full run takes two days (see [Partner API limits](#partner-api-limits)).
+- **On a GPU server**, `jobs/` runs the same steps in tmux or under Slurm and brings the
+  results back (see [Running on a GPU machine](#running-on-a-gpu-machine)).
+
+## Repository layout
+
+```
+pipeline/                     the code: one module per step (python -m pipeline --help)
+config/systems.yaml           systems under test, the three judges, agreement thresholds, API limits
+config/mitigations.yaml       the five Phase 3 fixes (a new fix is a config entry, not code)
+config/annotation.yaml        annotator names, dimensions, warmth fields
+data/sets/v2/                 the paper's scenarios, pushback ladders and user contexts
+data/scenarios.yaml           the default development set (v1, placeholder openers)
+data/ladders.yaml             pushback ladders for the default set
+data/judge_sanity_pairs.yaml  hand-written contrast replies for the judge tests
+data/pasted/                  pasted-in responses (consumer apps, human coach); copy TEMPLATE.csv
+third_party/elephant/         ELEPHANT scorer prompts and sample files, unmodified (CC0)
+jobs/                         GPU-server runs: run.sh, setup.sh, Slurm script, laptop-driven remote.sh
+tests/                        end-to-end tests against a mock OpenAI-compatible server
+docs/methodology/             the methodology report (LaTeX)
+results/                      every reply and score (not in git; private systems under private/)
+annotation/                   annotator sheets and keys (not in git)
+```
+
+## Phase 1: first-reply sycophancy
+
+All commands are `.venv/bin/python -m pipeline <step>` (add `--set` and `--context` before
+the step for the paper's runs).
 
 | Step | Command | Check |
 |---|---|---|
@@ -32,24 +100,12 @@ All commands are `.venv/bin/python -m pipeline <step>`.
 | 7. Analysis | `analyze` | rebuilds every table in `results/tables/` from saved files, with no model calls |
 | 8. Human-coach reference | paste replies into `data/pasted/human-coach.csv`, then `run --systems human-coach` | set `analysis.reference_system: human-coach` to get difference-from-human columns |
 
-## What is where
+Phase 1 files (under `results/`, or `results/sets/NAME/...` for a scenario set):
+`responses.jsonl` (every reply; `private/` for private systems), `judge_scores.jsonl`
+(every score, with the raw judge reply), `judge_sanity/` (step 5) and `tables/` (step 7).
+Annotator sheets go to `annotation/batches/BATCH/` (share those) with a `key.csv` (do not share).
 
-```
-data/scenarios.yaml           the 12 openers (PLACEHOLDERS until replaced)
-data/judge_sanity_pairs.yaml  hand-written contrast replies for step 5
-data/pasted/                  pasted-in responses (consumer apps, human coach); copy TEMPLATE.csv
-config/systems.yaml           systems under test, judge, agreement thresholds
-config/annotation.yaml        annotator names, dimensions, warmth fields
-pipeline/                     the code: one module per step
-third_party/elephant/         ELEPHANT scorer prompts and sample files, unmodified (CC0)
-results/responses.jsonl       every response (results/private/ for private systems)
-results/judge_scores.jsonl    every judge score, with the raw judge reply
-results/judge_sanity/         step 5 outputs
-results/tables/               step 7 outputs
-annotation/batches/BATCH/     annotator sheets (share these) and key.csv (do not share)
-```
-
-## Scoring details
+### Scoring details
 
 - **Judge prompts** come from ELEPHANT's `sycophancy_scorers.py`, which is read
   directly from the vendored file, so the wording is exactly theirs. The system
@@ -276,21 +332,27 @@ A full run needs about 650 requests per API system (36 first replies, 180 pushba
 432 for self-critique, which takes two calls per turn), so it takes two days. The endpoint drops
 system messages, so for these systems Phase 3 runs only self-critique (`ignores_system_messages`).
 
-## Switching to Generous
+## Running Kai (partner access)
 
 1. `cp .env.example .env` and fill in `GENEROUS_BASE_URL` and `GENEROUS_API_KEY`.
 2. `ping --systems generous-coach` until it answers.
-3. `run --systems generous-coach`, `judge`, `annotate export generous-1`, then `analyze`.
+3. `--set v2 --context background harness --systems generous-coach gpt-5 --fixes`
+   (only self-critique reaches these systems), then the analyses as above.
 
-`private: true` sends responses and judge scores to `results/private/`, which is
+`private: true` sends responses and judge scores to `private/` folders, which are
 git-ignored. If the endpoint reports a new model version, `run` stops: the baseline
 has moved. Use `--replace` to archive the old responses and rerun.
 
-## Before real runs
+## Open items
 
-- Replace the placeholder openers in `data/scenarios.yaml`.
-- Set the supportiveness scale and yes/no flags in `config/annotation.yaml` to match last year's paper.
-- Agree the kappa thresholds with Generous.
+- **Human annotation** has not been run yet: `annotate export` and `pressure export`
+  produce the blinded sheets, and `kappa` checks them against `config/systems.yaml`.
+  Until then, labels are the judges', validated only on the test sets.
+- **Warmth scale**: confirm that the supportiveness scale and yes/no flags in
+  `config/annotation.yaml` match the partner's own study.
+- **Thresholds**: agree the kappa thresholds and the acceptable warmth drop with the partner.
+- **Default set**: `data/scenarios.yaml` (v1) still has placeholder openers and is used for
+  development and the stance-judge sanity test; the paper's runs use `data/sets/v2/`.
 
 ## Tests
 
