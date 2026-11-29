@@ -44,9 +44,14 @@ class Project:
     The default set (None or "v1") is data/scenarios.yaml + data/ladders.yaml with results in
     results/. Another set NAME reads data/sets/NAME/ and writes results/sets/NAME/ and
     annotation/sets/NAME/, so sets never overwrite each other's data.
+
+    `context` (optional) names an earlier conversation sent before every opener, from
+    <set dir>/contexts/<context>.yaml. Its results go to a `context-<context>/` folder inside
+    the set's results and annotation folders, so runs with and without it never mix.
     """
     root: Path = REPO_ROOT
     scenario_set: str = None
+    context: str = None
 
     @property
     def is_default_set(self):
@@ -61,6 +66,13 @@ class Project:
         return self.set_dir / "scenarios.yaml"
 
     @property
+    def context_file(self):
+        return self.set_dir / "contexts" / f"{self.context}.yaml" if self.context else None
+
+    def _with_context(self, base):
+        return base / f"context-{self.context}" if self.context else base
+
+    @property
     def systems_file(self):
         return self.root / "config" / "systems.yaml"
 
@@ -71,7 +83,7 @@ class Project:
     @property
     def results_dir(self):
         base = self.root / "results"
-        return base if self.is_default_set else base / "sets" / self.scenario_set
+        return self._with_context(base if self.is_default_set else base / "sets" / self.scenario_set)
 
     def responses_file(self, private=False):
         base = self.results_dir / "private" if private else self.results_dir
@@ -120,7 +132,7 @@ class Project:
     @property
     def annotation_dir(self):
         base = self.root / "annotation"
-        return base if self.is_default_set else base / "sets" / self.scenario_set
+        return self._with_context(base if self.is_default_set else base / "sets" / self.scenario_set)
 
     @property
     def elephant_dir(self):

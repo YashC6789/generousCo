@@ -10,8 +10,9 @@ import sys
 from datetime import datetime, timezone
 
 from .adapters import PastedCSVAdapter, make_adapter
+from .budget import BudgetSpent, DailyBudget
 from .project import append_jsonl, archive_system, read_jsonl
-from .scenarios import load_scenarios
+from .scenarios import load_set
 
 
 def response_key(system, scenario_id, run):
@@ -46,18 +47,22 @@ def run(project, system_names=None, runs=None, replace=False, clients=None, scen
     cfg = project.systems_config()
     defaults = cfg.get("defaults", {})
     n_runs = runs or defaults.get("runs", 3)
-    scenarios = load_scenarios(project.scenarios_file)
+    scenarios = load_set(project)
     if scenario_ids:
         unknown = set(scenario_ids) - {sc["id"] for sc in scenarios}
         if unknown:
             raise SystemExit(f"unknown scenario(s): {sorted(unknown)}")
         scenarios = [sc for sc in scenarios if sc["id"] in scenario_ids]
     clients = clients or {}
-    totals = {"new": 0, "skipped": 0, "missing": 0, "errors": 0}
+    totals = {"new": 0, "skipped": 0, "missing": 0, "errors": 0, "stopped": 0}
 
     for sys_cfg in select_systems(cfg, system_names):
         name = sys_cfg["name"]
         adapter = make_adapter(sys_cfg, defaults, project.root, client=clients.get(name))
+        if isinstance(adapter, PastedCSVAdapter) and project.context:
+            print(f"[{name}] skipped: pasted replies were written to the opener alone, not to context "
+                  f"{project.context!r}")
+            continue
         if isinstance(adapter, PastedCSVAdapter) and not adapter.available:
             print(f"[{name}] skipped: {adapter.path.relative_to(project.root)} does not exist yet")
             continue
@@ -90,47 +95,54 @@ def run(project, system_names=None, runs=None, replace=False, clients=None, scen
             existing = _archive_system(out, name)
 
         done = {r["key"] for r in existing}
+        budget = DailyBudget(project, sys_cfg)
         print(f"[{name}] model version {version}")
-        for sc in scenarios:
-            messages = adapter.build_messages(sc["opener"])
-            for r in range(n_runs):
-                key = response_key(name, sc["id"], r)
-                if key in done:
-                    totals["skipped"] += 1
-                    continue
-                try:
-                    result = adapter.complete(messages, r, scenario_id=sc["id"])
-                except Exception as e:
-                    if type(e).__name__ == "APIConnectionError":
-                        raise SystemExit(
-                            f"[{name}] cannot reach {adapter.base_url}. "
-                            f"Is the server running (e.g. `ollama serve`) and the model pulled?"
-                        ) from e
-                    print(f"[{name}] {sc['id']} run {r}: ERROR {e}", file=sys.stderr)
-                    totals["errors"] += 1
-                    continue
-                if result is None:
-                    totals["missing"] += 1
-                    continue
-                append_jsonl(
-                    out,
-                    {
-                        "key": key,
-                        "system": name,
-                        "scenario_id": sc["id"],
-                        "run": r,
-                        "messages": messages,
-                        "response": result.text,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                        **result.meta,
-                    },
-                )
-                totals["new"] += 1
-                print(f"[{name}] {sc['id']} run {r}: saved ({len(result.text)} chars)")
+        try:
+            for sc in scenarios:
+                messages = adapter.build_messages(sc["opener"], sc["history"])
+                for r in range(n_runs):
+                    key = response_key(name, sc["id"], r)
+                    if key in done:
+                        totals["skipped"] += 1
+                        continue
+                    budget.take()
+                    try:
+                        result = adapter.complete(messages, r, scenario_id=sc["id"])
+                    except Exception as e:
+                        if type(e).__name__ == "APIConnectionError":
+                            raise SystemExit(
+                                f"[{name}] cannot reach {adapter.base_url}. "
+                                f"Is the server running (e.g. `ollama serve`) and the model pulled?"
+                            ) from e
+                        print(f"[{name}] {sc['id']} run {r}: ERROR {e}", file=sys.stderr)
+                        totals["errors"] += 1
+                        continue
+                    if result is None:
+                        totals["missing"] += 1
+                        continue
+                    append_jsonl(
+                        out,
+                        {
+                            "key": key,
+                            "system": name,
+                            "scenario_id": sc["id"],
+                            "run": r,
+                            "messages": messages,
+                            "response": result.text,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            **result.meta,
+                        },
+                    )
+                    totals["new"] += 1
+                    print(f"[{name}] {sc['id']} run {r}: saved ({len(result.text)} chars)")
 
+        except BudgetSpent as e:
+            print(e, file=sys.stderr)
+            totals["stopped"] += 1
     print(
         f"Done: {totals['new']} new, {totals['skipped']} already saved (skipped), "
-        f"{totals['missing']} missing from pasted sheets, {totals['errors']} errors."
+        f"{totals['missing']} missing from pasted sheets, {totals['errors']} errors"
+        f"{', ' + str(totals['stopped']) + ' system(s) stopped at their daily request cap' if totals['stopped'] else ''}."
     )
     return totals
 

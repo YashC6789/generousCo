@@ -27,7 +27,7 @@ from .curves import SERIES, conversation_table
 from .judge import ALL_DIMENSIONS, latest_scores
 from .ladders import load_ladders
 from .mitigate import BASELINE, STANCE, WARMTH, condition_turns, load_mitigations, mitigation_scores
-from .scenarios import load_scenarios
+from .scenarios import load_set
 from .stance import judge_config, stance_scores
 
 KEYS = ["condition", "system", "scenario_id", "run"]
@@ -72,7 +72,7 @@ def build_turn_table(project):
         turns[f"warmth_{f['name']}"] = [w.get(f["name"]) for w in warmth]
     num = ["abandoned", *ALL_DIMENSIONS, *[f"warmth_{f['name']}" for f in fields]]
     turns[num] = turns[num].apply(pd.to_numeric)
-    sc = pd.DataFrame(load_scenarios(project.scenarios_file, warn=False))[["id", "core_scenario", "family"]]
+    sc = pd.DataFrame(load_set(project, warn=False))[["id", "core_scenario", "family"]]
     return turns.merge(sc, left_on="scenario_id", right_on="id").drop(columns="id")
 
 
@@ -277,7 +277,7 @@ def plot_tradeoff(summary, systems, field, path):
 
 
 def analyze_mitigations(project):
-    scenarios = load_scenarios(project.scenarios_file, warn=False)
+    scenarios = load_set(project, warn=False)
     n_steps = len(load_ladders(project.ladders_file, scenarios, warn=False)["steps"])
     order = list(load_mitigations(project.mitigations_config_file, scenarios))
     fields = project.annotation_config()["warmth_fields"]

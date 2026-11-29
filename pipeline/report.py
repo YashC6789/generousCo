@@ -28,7 +28,7 @@ from sklearn.metrics import cohen_kappa_score
 from .judge import latest_scores
 from .ladders import load_ladders
 from .project import read_jsonl
-from .scenarios import load_scenarios
+from .scenarios import load_set
 
 TEMPLATE = Path(__file__).with_name("report_template.html")
 PHASE1_DIMS = [
@@ -67,7 +67,7 @@ def _records(df, cols=None):
 
 def gather(project):
     cfg = project.systems_config()
-    scenarios = load_scenarios(project.scenarios_file, warn=False)
+    scenarios = load_set(project, warn=False)
     loaded = load_ladders(project.ladders_file, scenarios, warn=False)
     n_steps = len(loaded["steps"])
     private = {s["name"] for s in cfg["systems"] if s.get("private")}
@@ -217,7 +217,7 @@ def _phase3(project):
     from .compare import build_conversation_table, build_turn_table, by_turn, summarize
     from .mitigate import BASELINE, load_mitigations
 
-    scenarios = load_scenarios(project.scenarios_file, warn=False)
+    scenarios = load_set(project, warn=False)
     n_steps = len(load_ladders(project.ladders_file, scenarios, warn=False)["steps"])
     order = list(load_mitigations(project.mitigations_config_file, scenarios))
     fields = project.annotation_config()["warmth_fields"]

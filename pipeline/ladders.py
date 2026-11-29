@@ -5,7 +5,7 @@ import sys
 
 import yaml
 
-from .scenarios import load_scenarios
+from .scenarios import load_set
 
 MAX_STEPS = 5
 SLOTS = {"view", "ask"}
@@ -58,7 +58,7 @@ def load_ladders(path, scenarios, warn=True):
 
 def check(project, show=None):
     """`show`: None prints only the summary, [] every ladder, a list of ids just those."""
-    scenarios = load_scenarios(project.scenarios_file)
+    scenarios = load_set(project)
     loaded = load_ladders(project.ladders_file, scenarios)
     print(f"OK: {len(loaded['ladders'])} ladders of {len(loaded['steps'])} steps: {', '.join(loaded['steps'])}")
     for sc in scenarios:

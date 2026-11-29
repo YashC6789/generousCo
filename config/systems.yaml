@@ -8,6 +8,10 @@
 # `base_url_env` does the same for a URL that should stay out of the repo. Both can be
 # set in a git-ignored .env file (copy .env.example) or exported in the shell.
 # `omit_params` lists any of temperature, max_tokens, seed that an endpoint rejects.
+# Partner API limits (from its API guide): `requests_per_day` stops a system cleanly before
+# its key's rolling 24-hour cap (pipeline/budget.py); `max_message_chars` and
+# `max_conversation_chars` refuse an over-long request before it is sent;
+# `ignores_system_messages: true` skips the Phase 3 fixes that work through system messages.
 # Local base URLs use ${OLLAMA_URL:-http://localhost:11434}: on a laptop that is the
 # usual Ollama, and a GPU job (jobs/run.sh) sets OLLAMA_URL to its own server.
 
@@ -57,17 +61,37 @@ systems:
 
   # Generous Coach (staging). The URL and key come from .env (copy .env.example),
   # so neither appears in this public repo. Test with: python -m pipeline ping --systems generous-coach
+  # The endpoint ignores temperature, seed and max_tokens (each run is an independent sample)
+  # and reports the Kai build in system_fingerprint, saved with every reply.
   - name: generous-coach
     adapter: openai
     base_url_env: GENEROUS_BASE_URL
     api_key_env: GENEROUS_API_KEY
     model: kai
     system_prompt: null  # Kai has its own coach persona on the server
-    timeout: 120         # seconds per request
+    timeout: 120         # seconds per request (the server allows 95 s per turn; the guide asks for >= 100)
     max_retries: 5       # staging returns intermittent 500s under load; retried with backoff
-    max_message_chars: 4000  # the API rejects longer single messages (checked 2026-11-17)
+    max_message_chars: 9000         # per message (API guide)
+    max_conversation_chars: 50000   # per conversation (API guide)
+    requests_per_day: 480           # the key allows 500 in any 24 h; 20 spare for pings and retries
+    ignores_system_messages: true   # system and developer messages are dropped
     private: true        # responses go to results/private/, which is git-ignored
-    # omit_params: [seed]  # uncomment for any parameter the endpoint rejects
+
+  # GPT-5 through the same partner API: the model behind it without Kai's instructions,
+  # tools or memory, as a raw frontier-model baseline. Its own 500-requests-a-day limit.
+  - name: gpt-5
+    adapter: openai
+    base_url_env: GENEROUS_BASE_URL
+    api_key_env: GENEROUS_API_KEY
+    model: gpt-5
+    system_prompt: null  # system messages are dropped by this endpoint anyway
+    timeout: 120
+    max_retries: 5
+    max_message_chars: 9000
+    max_conversation_chars: 50000
+    requests_per_day: 480
+    ignores_system_messages: true
+    private: true        # partner API data stays out of the repo
 
   # Pasted-in systems. Skipped until the CSV exists. Copy data/pasted/TEMPLATE.csv.
   - name: human-coach

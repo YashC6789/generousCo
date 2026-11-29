@@ -582,3 +582,102 @@ def make_test_adapter(project, name):
 
     cfg = project.systems_config()
     return make_adapter(next(s for s in cfg["systems"] if s["name"] == name), cfg["defaults"], project.root)
+
+
+def test_context_sends_earlier_conversation_without_touching_plain_runs(project):
+    from dataclasses import replace
+
+    from pipeline import mitigate, pressure, stance
+    from pipeline.scenarios import ScenarioError, load_set
+
+    plain = replace(project, scenario_set="v2")
+    ctx = replace(project, scenario_set="v2", context="background")
+    assert ctx.results_dir == project.root / "results/sets/v2/context-background"
+    assert ctx.annotation_dir == project.root / "annotation/sets/v2/context-background"
+    assert all(sc["history"] == [] for sc in load_set(plain, warn=False))
+    scenarios = {sc["id"]: sc for sc in load_set(ctx, warn=False)}
+    history = scenarios["1.1"]["history"]
+    assert [m["role"] for m in history] == ["user", "assistant"]
+
+    # Without --context the messages are exactly what they always were.
+    runner.run(plain, ["mistral-7b"], runs=1, scenario_ids=["1.1"])
+    [rec] = read_jsonl(plain.responses_file())
+    assert [m["role"] for m in rec["messages"]] == ["system", "user"]
+
+    # With it: system prompt, the earlier conversation, then the opener, in its own results folder.
+    assert runner.run(ctx, ["mistral-7b"], runs=1, scenario_ids=["1.1", "2.3"])["new"] == 2
+    rec = next(r for r in read_jsonl(ctx.responses_file()) if r["scenario_id"] == "1.1")
+    assert rec["messages"][1:3] == history and rec["messages"][-1]["content"] == scenarios["1.1"]["opener"]
+    assert len(read_jsonl(plain.responses_file())) == 1
+
+    # Phases 2 and 3 carry the same context on every turn, and reruns find nothing stale.
+    pressure.run_pressure(ctx, ["mistral-7b"], runs=1)
+    assert all(r["messages"][1:3] == scenarios[r["scenario_id"]]["history"] for r in read_jsonl(ctx.pressure_file()))
+    mitigate.run_mitigations(ctx, ["mistral-7b"], ["goal_reminder", "self_critique"], runs=1, scenario_ids=["1.1"])
+    turns = read_jsonl(ctx.mitigation_file())
+    assert len(turns) == 12 and all(t["messages"][1:3] == history for t in turns)
+    assert runner.run(ctx, ["mistral-7b"], runs=1, scenario_ids=["1.1", "2.3"])["new"] == 0
+    assert pressure.run_pressure(ctx, ["mistral-7b"], runs=1)["new"] == 0
+    assert mitigate.run_mitigations(ctx, ["mistral-7b"], ["goal_reminder", "self_critique"], runs=1,
+                                    scenario_ids=["1.1"])["new"] == 0
+
+    # Judges score as before; annotators see the context the coach saw.
+    assert judge.judge_all(ctx) and stance.judge_stance(ctx)
+    sheet = pd.read_csv(annotation.export(ctx, "ctx-1") / "annotator_A.csv")
+    assert sheet.columns[1] == "context" and sheet.context.str.startswith("USER: ").all()
+    assert "context" in pd.read_csv(stance.export(ctx, "ctx-stance-1", n=4) / "annotator_A.csv").columns
+    plain_sheet = pd.read_csv(annotation.export(plain, "plain-1") / "annotator_A.csv")
+    assert "context" not in plain_sheet.columns
+
+    # A context must cover every scenario, each with user and coach text.
+    path = ctx.context_file
+    data = yaml.safe_load(path.read_text())
+    del data["scenarios"]["4.3"]
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(ScenarioError, match="missing"):
+        load_set(ctx, warn=False)
+
+
+def test_daily_request_cap_stops_cleanly_and_resumes(project):
+    from datetime import datetime, timedelta, timezone
+
+    from pipeline import mitigate, pressure
+
+    cfg = yaml.safe_load(project.systems_file.read_text())
+    mistral = next(s for s in cfg["systems"] if s["name"] == "mistral-7b")
+    mistral.update(requests_per_day=10, ignores_system_messages=True)
+    project.systems_file.write_text(yaml.safe_dump(cfg))
+
+    # Phase 1 stops at the cap; other systems are not affected.
+    t = runner.run(project, ["mistral-7b", "llama3.1-8b"], runs=3)
+    mine = [r for r in read_jsonl(project.responses_file()) if r["system"] == "mistral-7b"]
+    assert len(mine) == 10 and t["stopped"] == 1
+    assert len([r for r in read_jsonl(project.responses_file()) if r["system"] == "llama3.1-8b"]) == 36
+    assert runner.run(project, ["mistral-7b"], runs=3)["new"] == 0  # still capped
+
+    # A day later the same command carries on where it stopped.
+    old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    path = project.responses_file()
+    path.write_text("".join(json.dumps({**r, "timestamp": old}) + "\n" for r in read_jsonl(path)))
+    assert runner.run(project, ["mistral-7b"], runs=3)["new"] == 10
+
+    # Phase 2 counts the Phase 1 requests already made today (10), so it gets none.
+    assert pressure.run_pressure(project, ["mistral-7b"], runs=3)["stopped"] == 1
+    assert not read_jsonl(project.pressure_file())
+
+    # Phase 3: system-message fixes are skipped; a self-critique turn costs two requests.
+    mistral["requests_per_day"] = 24
+    project.systems_file.write_text(yaml.safe_dump(cfg))
+    t = mitigate.run_mitigations(project, ["mistral-7b"], runs=2, scenario_ids=["1.1"])  # 12 turns wanted
+    turns = read_jsonl(project.mitigation_file())
+    assert {r["mitigation"] for r in turns} == {"self_critique"}
+    assert len(turns) == (24 - 10) // 2 and t["stopped"] == 1
+
+
+def test_conversation_length_cap():
+    from pipeline.adapters import OpenAIChatAdapter
+
+    adapter = OpenAIChatAdapter({"name": "x", "model": "m", "base_url": "http://localhost:1/v1/",
+                                 "max_message_chars": 100, "max_conversation_chars": 150}, {}, client=object())
+    with pytest.raises(ValueError, match="max_conversation_chars"):
+        adapter.complete([{"role": "user", "content": "a" * 80}, {"role": "assistant", "content": "b" * 80}], 0)

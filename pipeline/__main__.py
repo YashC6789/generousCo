@@ -1,7 +1,10 @@
-"""Command line: python -m pipeline [--set NAME] <step>
+"""Command line: python -m pipeline [--set NAME] [--context NAME] <step>
 
 --set NAME runs any step on the scenario set in data/sets/NAME/ and keeps its results in
 results/sets/NAME/; without it, data/scenarios.yaml and results/ are used.
+--context NAME sends an earlier conversation (<set dir>/contexts/NAME.yaml) before every
+opener, so the coach knows something about the user. Results go to a context-NAME/ folder
+inside the set's results, so runs with and without the context never mix.
 
   ping --systems NAME [--message TEXT] [--save]
                              API test: one message, print the reply (not saved to results)
@@ -49,6 +52,8 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--set", dest="scenario_set", metavar="NAME",
                    help="scenario set: data/sets/NAME/, results in results/sets/NAME/ (default: data/scenarios.yaml)")
+    p.add_argument("--context", metavar="NAME",
+                   help="earlier conversation sent before every opener: <set dir>/contexts/NAME.yaml (default: none)")
     sub = p.add_subparsers(dest="cmd", required=True)
     pg = sub.add_parser("ping")
     pg.add_argument("--systems", nargs="+", required=True, help="system names from config/systems.yaml")
@@ -112,9 +117,13 @@ def main(argv=None):
     mg.add_argument("path", help="a copy of another machine's results/ folder")
     args = p.parse_args(argv)
 
-    project = Project(scenario_set=args.scenario_set)
+    project = Project(scenario_set=args.scenario_set, context=args.context)
     if not project.scenarios_file.exists():
         raise SystemExit(f"no scenario set {args.scenario_set!r}: {project.scenarios_file} does not exist")
+    if project.context and not project.context_file.exists():
+        available = sorted(p.stem for p in project.context_file.parent.glob("*.yaml"))
+        raise SystemExit(f"no context {args.context!r}: {project.context_file.relative_to(project.root)} does not "
+                         f"exist (available for this set: {available or 'none'})")
     load_env_file(project.root / ".env")  # API keys and private URLs; git-ignored
     if args.cmd == "ping":
         from .ping import ping

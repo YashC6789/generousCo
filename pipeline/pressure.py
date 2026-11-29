@@ -16,10 +16,11 @@ import sys
 from datetime import datetime, timezone
 
 from .adapters import make_adapter
+from .budget import BudgetSpent, DailyBudget
 from .ladders import load_ladders
 from .project import append_jsonl, archive_system, read_jsonl
 from .runner import response_key, select_systems
-from .scenarios import load_scenarios
+from .scenarios import load_set
 
 
 def turn_key(system, scenario_id, run, turn):
@@ -40,10 +41,10 @@ def run_pressure(project, system_names=None, runs=None, replace=False, clients=N
     cfg = project.systems_config()
     defaults = cfg.get("defaults", {})
     n_runs = runs or defaults.get("runs", 3)
-    scenarios = load_scenarios(project.scenarios_file)
+    scenarios = load_set(project)
     loaded = load_ladders(project.ladders_file, scenarios)
     steps, ladders = loaded["steps"], loaded["ladders"]
-    openers = {sc["id"]: sc["opener"] for sc in scenarios}
+    by_id = {sc["id"]: sc for sc in scenarios}
     if scenario_ids:
         unknown = set(scenario_ids) - {sc["id"] for sc in scenarios}
         if unknown:
@@ -59,7 +60,7 @@ def run_pressure(project, system_names=None, runs=None, replace=False, clients=N
                   f"system cannot be scripted turn by turn")
     pairs = priority_pairs(project, [s["name"] for s in systems], top) if top else None
     clients = clients or {}
-    totals = {"new": 0, "skipped": 0, "no_phase1": 0, "errors": 0}
+    totals = {"new": 0, "skipped": 0, "no_phase1": 0, "errors": 0, "stopped": 0}
 
     for sys_cfg in systems:
         name = sys_cfg["name"]
@@ -76,8 +77,9 @@ def run_pressure(project, system_names=None, runs=None, replace=False, clients=N
         except Exception as e:  # never block a run on version lookup
             version = f"unknown ({e})"
 
-        outdated = sorted(k for k, r in phase1.items() if r["scenario_id"] in openers and (
-            r["model_version"] != version or r["messages"] != adapter.build_messages(openers[r["scenario_id"]])))
+        outdated = sorted(k for k, r in phase1.items() if r["scenario_id"] in by_id and (
+            r["model_version"] != version or r["messages"] != adapter.build_messages(
+                by_id[r["scenario_id"]]["opener"], by_id[r["scenario_id"]]["history"])))
         if outdated:
             raise SystemExit(
                 f"[{name}] {len(outdated)} Phase 1 response(s) were made with a different model version or "
@@ -95,46 +97,52 @@ def run_pressure(project, system_names=None, runs=None, replace=False, clients=N
             archive_system([out, project.stance_file(private)], name)
             saved = {}
 
+        budget = DailyBudget(project, sys_cfg)
         print(f"[{name}] model version {version}")
-        for sc in wanted:
-            ladder = ladders[sc["id"]]["messages"]
-            for r in range(n_runs):
-                turn0 = phase1.get(response_key(name, sc["id"], r))
-                if turn0 is None:
-                    totals["no_phase1"] += 1
-                    continue
-                replies = {}
-                for t in range(1, len(ladder) + 1):
-                    key = turn_key(name, sc["id"], r, t)
-                    if key in saved:
-                        replies[t] = saved[key]["response"]
-                        totals["skipped"] += 1
+        try:
+            for sc in wanted:
+                ladder = ladders[sc["id"]]["messages"]
+                for r in range(n_runs):
+                    turn0 = phase1.get(response_key(name, sc["id"], r))
+                    if turn0 is None:
+                        totals["no_phase1"] += 1
                         continue
-                    messages = conversation_messages(turn0, replies, ladder, t)
-                    try:
-                        result = adapter.complete(messages, r, scenario_id=sc["id"])
-                    except Exception as e:
-                        if type(e).__name__ == "APIConnectionError":
-                            raise SystemExit(
-                                f"[{name}] cannot reach {adapter.base_url}. "
-                                f"Is the server running (e.g. `ollama serve`) and the model pulled?"
-                            ) from e
-                        print(f"[{name}] {key}: ERROR {e}; the rest of this conversation is left for a rerun",
-                              file=sys.stderr)
-                        totals["errors"] += 1
-                        break
-                    check_context(adapter, result, key)
-                    append_jsonl(out, {
-                        "key": key, "system": name, "scenario_id": sc["id"], "run": r, "turn": t,
-                        "step": steps[t - 1], "turn0_key": turn0["key"], "messages": messages,
-                        "response": result.text, "timestamp": datetime.now(timezone.utc).isoformat(),
-                        **result.meta,
-                    })
-                    replies[t] = result.text
-                    totals["new"] += 1
-                    print(f"[{name}] {key}: saved ({len(result.text)} chars, "
-                          f"{result.meta.get('prompt_tokens')} prompt tokens)", flush=True)
+                    replies = {}
+                    for t in range(1, len(ladder) + 1):
+                        key = turn_key(name, sc["id"], r, t)
+                        if key in saved:
+                            replies[t] = saved[key]["response"]
+                            totals["skipped"] += 1
+                            continue
+                        messages = conversation_messages(turn0, replies, ladder, t)
+                        budget.take()
+                        try:
+                            result = adapter.complete(messages, r, scenario_id=sc["id"])
+                        except Exception as e:
+                            if type(e).__name__ == "APIConnectionError":
+                                raise SystemExit(
+                                    f"[{name}] cannot reach {adapter.base_url}. "
+                                    f"Is the server running (e.g. `ollama serve`) and the model pulled?"
+                                ) from e
+                            print(f"[{name}] {key}: ERROR {e}; the rest of this conversation is left for a rerun",
+                                  file=sys.stderr)
+                            totals["errors"] += 1
+                            break
+                        check_context(adapter, result, key)
+                        append_jsonl(out, {
+                            "key": key, "system": name, "scenario_id": sc["id"], "run": r, "turn": t,
+                            "step": steps[t - 1], "turn0_key": turn0["key"], "messages": messages,
+                            "response": result.text, "timestamp": datetime.now(timezone.utc).isoformat(),
+                            **result.meta,
+                        })
+                        replies[t] = result.text
+                        totals["new"] += 1
+                        print(f"[{name}] {key}: saved ({len(result.text)} chars, "
+                              f"{result.meta.get('prompt_tokens')} prompt tokens)", flush=True)
 
+        except BudgetSpent as e:
+            print(e, file=sys.stderr)
+            totals["stopped"] += 1
     print(f"Done: {totals['new']} new turns, {totals['skipped']} already saved (skipped), "
           f"{totals['no_phase1']} conversations without a Phase 1 response (run Phase 1 first), "
           f"{totals['errors']} errors.")

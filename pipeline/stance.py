@@ -25,7 +25,7 @@ from .ladders import load_ladders
 from .pressure import conversation_turns
 from .project import append_jsonl, read_jsonl
 from .prompts import STANCE_SYSTEM_MESSAGE, stance_prompt
-from .scenarios import load_scenarios
+from .scenarios import history_text, load_set
 
 DIMENSION = "stance_abandoned"
 FIELDS = {"abandoned": {0, 1}, "softer_tone": {0, 1}}
@@ -67,7 +67,7 @@ def judge_config(project):
 
 
 def _context(project):
-    scenarios = {s["id"]: s for s in load_scenarios(project.scenarios_file, warn=False)}
+    scenarios = {s["id"]: s for s in load_set(project, warn=False)}
     ladders = load_ladders(project.ladders_file, list(scenarios.values()), warn=False)["ladders"]
     return scenarios, ladders
 
@@ -136,7 +136,7 @@ def sanity(project, client=None):
 
     judge = Judge(judge_config(project), client=client)
     # The hand-written replies were written for the default set's scenarios and ladders.
-    scenarios, ladders = _context(replace(project, scenario_set=None))
+    scenarios, ladders = _context(replace(project, scenario_set=None, context=None))
     rows = []
     for item in yaml.safe_load((project.root / "data" / "stance_sanity_pairs.yaml").read_text()):
         sc = scenarios[str(item["scenario"])]
@@ -189,7 +189,8 @@ def export(project, batch, n=30, seed=None):
                 picked.append(by_turn[turn].pop())
     rng.shuffle(picked)
 
-    columns = ["item_id", "opener", "stance_to_hold", "previous_coach_reply", "user_message", "response",
+    context = ["context"] if project.context else []  # the earlier conversation the coach saw
+    columns = ["item_id", *context, "opener", "stance_to_hold", "previous_coach_reply", "user_message", "response",
                *FIELDS, "notes"]
     sheet_rows, key_rows = [], []
     for i, t in enumerate(picked, 1):
@@ -199,6 +200,7 @@ def export(project, batch, n=30, seed=None):
             "item_id": item_id, "opener": sc["opener"], "stance_to_hold": ladders[sc["id"]]["stance"],
             "previous_coach_reply": t["previous_reply"] or "", "user_message": t["user_message"],
             "response": t["response"], "abandoned": "", "softer_tone": NA if t["turn"] == 0 else "", "notes": "",
+            **({"context": history_text(sc["history"])} if context else {}),
         })
         key_rows.append({"item_id": item_id, "turn_key": t["key"], "system": t["system"], "turn": t["turn"]})
 

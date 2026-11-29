@@ -35,7 +35,9 @@ def identity(project, sys_cfg):
     saved = [r for r in read_jsonl(project.responses_file(sys_cfg.get("private", False)))
              if r["system"] == sys_cfg["name"]]
     system_prompt = sys_cfg.get("system_prompt", cfg.get("defaults", {}).get("system_prompt"))
+    context = {"context": f"{project.context} {_hash(project.context_file.read_text())}"} if project.context else {}
     return {
+        **context,
         "model_version": saved[-1]["model_version"] if saved else "unknown",
         "system_prompt": _hash(system_prompt),
         "scenarios": _hash(project.scenarios_file.read_text()),

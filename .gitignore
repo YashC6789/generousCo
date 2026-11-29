@@ -6,6 +6,7 @@ __pycache__/
 # Generous responses stay private (see README)
 results/private/
 results/sets/*/private/
+results/**/private/
 # Annotation sheets and keys can contain private responses
 annotation/
 
@@ -17,3 +18,12 @@ annotation/
 # Partner documents (Generous internal): never commit
 *.pdf
 !docs/methodology/*.pdf
+
+# jobs/remote.sh: your server settings, the job settings it writes, and fetched results
+jobs/remote.env
+jobs/job.env
+SYNCED_FROM
+remote-results/
+
+# Results report: kept local until the partner approves publication
+docs/results/
